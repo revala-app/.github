@@ -5,7 +5,9 @@
 # the commit its lock names; neither notices a sync pull request that waits unmerged while the source
 # moves on. Here, per target, vendor/freshness.mjs compares the files the caller exports now with the
 # `.vendor/<caller>.json` lock on the target's default branch, by content, and names each file that
-# differs and the open pull request that would fix it.
+# differs and the open pull request that would fix it. A target behind while its sync pull request has
+# been open less than `grace-hours` passes with a "pending" note: vendor-sync opens one on every export
+# change and it merges once green, so a run landing in that window is not a sync left behind.
 #
 # It runs in the source repository, not on a schedule here: this repository is public, so its run
 # logs are, and they would list the private repositories' files; and the release bot's key, which
@@ -38,6 +40,14 @@ on:
         required: false
         type: string
         default: '["ubicloud-standard-2"]'
+      grace-hours:
+        description: >-
+          Hours a target may stay behind while its vendor sync pull request is open (freshness.mjs
+          --grace-hours): a check that lands while a fresh sync waits for its checks is not a sync left
+          behind. A target with no open sync pull request fails at once.
+        required: false
+        type: number
+        default: 24
     secrets:
       APP_PRIVATE_KEY:
         required: true
@@ -133,26 +143,44 @@ jobs:
               exit 1
             fi
           fi
-      - name: Compare with what this repository exports now
-        id: compare
-        env:
-          TARGET: ${{ matrix.target }}
-          SOURCE: ${{ github.event.repository.name }}
-          SHA: ${{ github.sha }}
-        run: >-
-          node tooling/vendor/freshness.mjs --source-root source --source "$SOURCE" --commit "$SHA"
-          --target "$TARGET" --lock "$RUNNER_TEMP/lock.json"
-      - name: Name the pull request that would fix it
-        if: failure() && steps.compare.outcome == 'failure'
+      # The open vendor/<source> pull request, if any: its opening time starts the grace, and its URL
+      # names the fix when the target is stale.
+      - name: Find the open sync pull request
+        id: sync-pr
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           TARGET: ${{ matrix.target }}
           SOURCE: ${{ github.event.repository.name }}
         run: |
           set -euo pipefail
-          url="$(gh pr list -R "revala-app/$TARGET" --head "vendor/$SOURCE" --state open --json url --jq '.[].url')"
-          if [ -n "$url" ]; then
-            echo "::error::$TARGET is behind $SOURCE: merge $url once its checks pass."
+          pr="$(gh pr list -R "revala-app/$TARGET" --head "vendor/$SOURCE" --state open --json url,createdAt --jq 'first // empty')"
+          echo "url=$(jq -r '.url // empty' <<<"${pr:-null}")" >> "$GITHUB_OUTPUT"
+          echo "created=$(jq -r '.createdAt // empty' <<<"${pr:-null}")" >> "$GITHUB_OUTPUT"
+      - name: Compare with what this repository exports now
+        id: compare
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE: ${{ github.event.repository.name }}
+          SHA: ${{ github.sha }}
+          PENDING_SINCE: ${{ steps.sync-pr.outputs.created }}
+          GRACE_HOURS: ${{ inputs.grace-hours }}
+        run: |
+          set -euo pipefail
+          pending=()
+          if [ -n "$PENDING_SINCE" ]; then pending=(--pending-since "$PENDING_SINCE"); fi
+          node tooling/vendor/freshness.mjs --source-root source --source "$SOURCE" --commit "$SHA" \
+            --target "$TARGET" --lock "$RUNNER_TEMP/lock.json" --grace-hours "$GRACE_HOURS" "${pending[@]}"
+      - name: Name the pull request that would fix it
+        if: failure() && steps.compare.outcome == 'failure'
+        env:
+          TARGET: ${{ matrix.target }}
+          SOURCE: ${{ github.event.repository.name }}
+          URL: ${{ steps.sync-pr.outputs.url }}
+          GRACE_HOURS: ${{ inputs.grace-hours }}
+        run: |
+          set -euo pipefail
+          if [ -n "$URL" ]; then
+            echo "::error::$TARGET is behind $SOURCE and $URL has been open longer than the $GRACE_HOURS h grace: merge it once its checks pass."
           else
             echo "::error::$TARGET is behind $SOURCE and no vendor/$SOURCE pull request is open: run $SOURCE's Vendor sync workflow."
           fi

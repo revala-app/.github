@@ -94,3 +94,62 @@ test("fails for a target the source's vendor.json does not name", (t) => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /vendor\.json has no target revala-ios/);
 });
+
+const OPENED = "2026-11-28T03:15:00Z";
+const pending = (source, lock, now, grace = "24") =>
+  run("freshness.mjs", [
+    "--source-root", source, "--source", "revala-brand", "--commit", NOW, "--target", "revala-inbox", "--lock", lock,
+    "--pending-since", OPENED, "--grace-hours", grace, "--now", now,
+  ]);
+
+/** A source whose exports changed after the sync, so the target is behind. */
+function behind(t) {
+  const synced_ = synced(t);
+  writeFileSync(join(synced_.source, "generated/tokens.css"), ":root{--bar:6px}");
+  return synced_;
+}
+
+test("passes a stale target whose sync pull request opened inside the grace, saying so", (t) => {
+  const { source, lock } = behind(t);
+  const result = pending(source, lock, "2026-11-28T03:18:00Z");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^pending: revala-inbox's \.vendor\/revala-brand\.json at 0123456 differs from what revala-brand@fedcba9 exports to it/m);
+  assert.match(result.stdout, /\n {2}changed: app\/brand\/tokens\.css\n/);
+  assert.match(result.stdout, /opened 0\.1 h ago, inside the 24 h grace: not stale yet\.$/m);
+});
+
+test("fails a stale target whose sync pull request has been open longer than the grace", (t) => {
+  const { source, lock } = behind(t);
+  const result = pending(source, lock, "2026-11-29T03:15:00Z");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^stale: revala-inbox's/m);
+});
+
+test("fails a stale target with no open sync pull request, whatever the grace", (t) => {
+  const { source, lock } = behind(t);
+  const result = run("freshness.mjs", [
+    "--source-root", source, "--source", "revala-brand", "--commit", NOW, "--target", "revala-inbox", "--lock", lock,
+    "--grace-hours", "24", "--now", "2026-11-28T03:18:00Z",
+  ]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^stale: /m);
+});
+
+test("a grace of zero hours is no grace", (t) => {
+  const { source, lock } = behind(t);
+  assert.equal(pending(source, lock, "2026-11-28T03:15:00Z", "0").status, 1);
+});
+
+test("a fresh target stays fresh with an open pull request", (t) => {
+  const { source, lock } = synced(t);
+  const result = pending(source, lock, "2026-11-28T03:18:00Z");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^fresh: /m);
+});
+
+test("refuses a pending time or grace it cannot read", (t) => {
+  const { source, lock } = behind(t);
+  const bad = (extra) => run("freshness.mjs", ["--source-root", source, "--source", "revala-brand", "--commit", NOW, "--target", "revala-inbox", "--lock", lock, ...extra]);
+  assert.match(bad(["--pending-since", "yesterday", "--grace-hours", "24"]).stderr, /--pending-since must be an ISO 8601 time, got "yesterday"/);
+  assert.match(bad(["--pending-since", OPENED, "--grace-hours=-1"]).stderr, /--grace-hours must be a number of hours, got "-1"/);
+});
