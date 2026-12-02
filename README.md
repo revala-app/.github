@@ -213,7 +213,13 @@ jobs:
   head, and that run merges it. Off by default.
 - **The head it judged.** The merge passes the commit it checked as `sha`, so a push after the
   decision makes GitHub refuse the merge, and the next run judges the new commit.
-- **Never a release.** A pull request with an `autorelease:` label is left for a person.
+- **A release only on request.** A pull request with an `autorelease:` label is left for a person
+  unless the caller sets `merge-release-prs: true`. Then it is judged like any other, with a stricter
+  label: a user with write access must have added `automerge` (a bot's never counts, `allowed-bots`
+  or not), and after the head commit was made (`/commits/{sha}`'s committer date against the
+  `labeled` event's time; the run of the label's own event needs neither). release-please rewrites
+  its pull request as `main` moves, so a label given to one version does not ship the next: remove it
+  and add it again. Unlabelled, a release pull request is never merged.
 - **No pull request code runs.** Both triggers run from the default branch; only `merge/` at
   `tooling-ref` executes.
 

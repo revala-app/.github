@@ -5,6 +5,9 @@
 // commit instead: every workflow run and check run finished and green, and every check the caller
 // names as required present and successful. It also refuses a label added by someone who may not
 // write to the repository, and, when the caller asks, waits for a head that contains the base's tip.
+// A release pull request (an `autorelease:` label) is left for a person unless the caller opts in,
+// and then only on a person's label added after its head was made: release-please rewrites the pull
+// request as `main` moves, and a label given to one version must not ship the next.
 
 export const LABEL = "automerge";
 
@@ -75,6 +78,21 @@ function refusal(labeler, allowedBots) {
   return `${LABEL} was added by ${login}, whose permission here is ${permission}, not write`;
 }
 
+/** Why a release pull request's label does not count, or null when it does (module comment). */
+function releaseRefusal(pr, labeler, headAt) {
+  if (labeler.type !== "User") {
+    return `#${pr.number} is a release pull request: ${LABEL} counts on it only from a person, not ${labeler.login}`;
+  }
+  // No time: the label is being added by this run's own event, after the head it names.
+  if (labeler.at === undefined) return null;
+  if (!headAt || !(Date.parse(labeler.at) >= Date.parse(headAt))) {
+    const head = headAt ? `whose head (made ${headAt}) is newer than its ${LABEL} label (added ${labeler.at})`
+      : "whose head has no known time";
+    return `#${pr.number} is a release pull request ${head}; remove the label and add it again to release this version`;
+  }
+  return null;
+}
+
 /**
  * @param {object} input
  * @param {object} input.pr The pull request, as the REST API returns it.
@@ -85,23 +103,29 @@ function refusal(labeler, allowedBots) {
  * @param {(string | { check: string, workflow: string })[]} input.required Checks that must have
  *   succeeded: a check run name, or a name in one workflow file (`ci.yml`).
  * @param {string} input.self This workflow's name; its own run and check runs are left out.
- * @param {{ login: string, type: string, permission?: string } | { unknown: string } | null} input.labeler
+ * @param {{ login: string, type: string, permission?: string, at?: string } | { unknown: string } | null} input.labeler
  *   Who last added the label, and for a user their permission on the repository; null when no event
  *   says, `unknown` why it cannot be told.
  * @param {string[]} [input.allowedBots] Logins (`name[bot]`) of the bots whose label counts.
  * @param {boolean} [input.requireUpToDate] Wait unless the head contains the base branch's tip.
  * @param {{ sha: string, behindBy: number }} [input.base] The base branch's tip and how many of its
  *   commits the head lacks; read only when requireUpToDate.
+ * @param {boolean} [input.mergeReleases] Judge a release pull request like any other (with the
+ *   stricter label above) instead of skipping it.
+ * @param {string} [input.headAt] When the head commit was made (ISO 8601); read only for a release
+ *   pull request when mergeReleases. `labeler.at` is when the label was added, absent when this run
+ *   is that label's own event.
  * @returns {{ action: "merge" | "wait" | "skip" | "red" | "refused", reason: string }}
  */
 export function decide(input) {
   const { pr, sha, defaultBranch, workflowRuns, checkRuns, required, self } = input;
-  const { labeler, allowedBots = [], requireUpToDate = false, base } = input;
+  const { labeler, allowedBots = [], requireUpToDate = false, base, mergeReleases = false, headAt } = input;
   const labels = pr.labels.map((label) => label.name);
   if (pr.state !== "open") return { action: "skip", reason: `#${pr.number} is ${pr.state}` };
   if (!labels.includes(LABEL)) return { action: "skip", reason: `#${pr.number} is not labelled ${LABEL}` };
   if (pr.draft) return { action: "skip", reason: `#${pr.number} is a draft` };
-  if (labels.some((name) => name.startsWith("autorelease"))) {
+  const release = labels.some((name) => name.startsWith("autorelease"));
+  if (release && !mergeReleases) {
     return { action: "skip", reason: `#${pr.number} is a release pull request; merge it by hand` };
   }
   if (pr.base.ref !== defaultBranch) {
@@ -111,6 +135,8 @@ export function decide(input) {
   if (required.length === 0) return { action: "skip", reason: "no required checks given" };
   const refused = refusal(labeler, allowedBots);
   if (refused) return { action: "refused", reason: refused };
+  const releaseRefused = release ? releaseRefusal(pr, labeler, headAt) : null;
+  if (releaseRefused) return { action: "refused", reason: releaseRefused };
 
   const runs = latestBy(
     workflowRuns.filter((run) => run.name !== self && run.head_sha === sha),

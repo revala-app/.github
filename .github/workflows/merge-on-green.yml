@@ -6,7 +6,8 @@
 # instead: merge/decide.mjs merges only when every workflow run and check run on the head commit
 # finished green and every check named in `required-checks` succeeded. The label counts only from a
 # user with write access or a bot listed in `allowed-bots`, and `require-up-to-date` also holds back a
-# head that lacks the base's tip. A release pull request (`autorelease:` label) is never merged here.
+# head that lacks the base's tip. A release pull request (`autorelease:` label) is never merged here
+# unless the caller sets `merge-release-prs`, and then only on a person's label added after its head.
 #
 # The caller runs it on `workflow_run` (each of its pull-request workflows finishing) and on
 # `pull_request_target` `labeled` (the label added after CI was already green). A finished run judges
@@ -49,6 +50,15 @@ on:
       require-up-to-date:
         description: >-
           Wait, without updating the branch, while the head does not contain the base branch's tip.
+        required: false
+        type: boolean
+        default: false
+      merge-release-prs:
+        description: >-
+          Judge a release pull request (an `autorelease:` label) like any other instead of leaving it
+          for a person: merged on green only when a user with write access added `automerge` after its
+          head commit was made, never on a bot's label. A label from before release-please rewrote the
+          pull request does not count; add it again.
         required: false
         type: boolean
         default: false
@@ -158,6 +168,7 @@ jobs:
           REQUIRED: ${{ inputs.required-checks }}
           ALLOWED_BOTS: ${{ inputs.allowed-bots }}
           REQUIRE_UP_TO_DATE: ${{ inputs.require-up-to-date }}
+          MERGE_RELEASE_PRS: ${{ inputs.merge-release-prs }}
           SELF: Merge on green
           READ_TOKEN: ${{ github.token }}
           MERGE_TOKEN: ${{ steps.token.outputs.token }}

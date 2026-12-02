@@ -10,7 +10,7 @@
 //
 //   REPO=owner/name SHA=<head sha> [PR=<number>] REQUIRED='["Check","Test"]' SELF="Merge on green" \
 //   READ_TOKEN=<token reading actions, checks and pull requests> MERGE_TOKEN=<token writing contents> \
-//   [ALLOWED_BOTS='["name[bot]"]'] [REQUIRE_UP_TO_DATE=true] \
+//   [ALLOWED_BOTS='["name[bot]"]'] [REQUIRE_UP_TO_DATE=true] [MERGE_RELEASE_PRS=true] \
 //   [EVENT_ACTION=<action> EVENT_LABEL=<label> RUN_ATTEMPT=<n> SENDER_LOGIN=<login> \
 //    SENDER_TYPE=<User|Bot>, the pull request event that named PR] \
 //   node merge-on-green.mjs
@@ -23,7 +23,8 @@
 // refusal is the same head refused again (its own runs' sweeps already failed for it), and it is
 // a warning, so one stuck pull request does not fail every run in the repository. Nothing is
 // retried here: the next event is the retry. A head behind its base waits for someone to update the
-// branch: this never does.
+// branch: this never does. A release pull request is skipped unless MERGE_RELEASE_PRS, and then
+// needs a person's label added after its head commit was made (decide.mjs).
 
 import { decide, LABEL, runsVerdict } from "./decide.mjs";
 
@@ -78,13 +79,17 @@ async function all(token, path, key, { partial = false } = {}) {
 /** A branch name as it goes in a path: encoded, its slashes kept. */
 const refPath = (name) => encodeURIComponent(name).replaceAll("%2F", "/");
 
-/** The actor of the last `labeled` event for the label, from the pull request's events. */
+/**
+ * The actor of the last `labeled` event for the label, from the pull request's events, with `at`, when
+ * it was added (null when the event does not say, which a release pull request refuses).
+ */
 async function lastLabelActor(token, repo, number) {
   const events = await all(token, `/repos/${repo}/issues/${number}/events`, undefined, { partial: true });
   // Oldest first, so a list cut short would name an earlier labeler as the last.
   if (!events) return { unknown: `#${number} has too many events to tell who added ${LABEL}` };
   const added = events.filter((e) => e.event === "labeled" && e.label?.name === LABEL).sort((a, b) => a.id - b.id);
-  return added.at(-1)?.actor ?? null;
+  const last = added.at(-1);
+  return last?.actor ? { ...last.actor, at: last.created_at ?? null } : null;
 }
 
 /**
@@ -96,13 +101,15 @@ async function labelerOf(token, repo, number, sender) {
   const actor = sender ?? (await lastLabelActor(token, repo, number));
   if (!actor || actor.unknown) return actor;
   const { login, type } = actor;
+  // Only from the events: the sender's label is this run's own event, newer than the head it names.
+  const at = "at" in actor ? { at: actor.at } : {};
   // A bot is no collaborator: the caller's list is what vouches for it.
-  if (type !== "User") return { login, type };
+  if (type !== "User") return { login, type, ...at };
   const path = `/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`;
   const { status, data } = await request(token, "GET", path);
-  if (status === 404) return { login, type, permission: "none" };
+  if (status === 404) return { login, type, permission: "none", ...at };
   if (status !== 200) throw new Error(`GET ${path}: HTTP ${status} ${data?.message ?? ""}`.trim());
-  return { login, type, permission: data.permission };
+  return { login, type, permission: data.permission, ...at };
 }
 
 /** The base branch's tip now, and how many of its commits `sha` lacks. */
@@ -110,6 +117,12 @@ async function baseOf(token, repo, branch, sha) {
   const { object } = await get(token, `/repos/${repo}/git/ref/heads/${refPath(branch)}`);
   const { behind_by: behindBy } = await get(token, `/repos/${repo}/compare/${object.sha}...${sha}?per_page=1`);
   return { sha: object.sha, behindBy };
+}
+
+/** When `sha` was committed: for a release pull request, when release-please last rewrote it. */
+async function headTimeOf(token, repo, sha) {
+  const { commit } = await get(token, `/repos/${repo}/commits/${sha}`);
+  return commit?.committer?.date ?? null;
 }
 
 /** A required entry: a check run name, or `{ check, workflow }` naming the workflow file too. */
@@ -139,6 +152,9 @@ async function main() {
   const upToDate = process.env.REQUIRE_UP_TO_DATE || "false";
   if (upToDate !== "true" && upToDate !== "false") throw new Error(`REQUIRE_UP_TO_DATE must be true or false, got ${upToDate}`);
   const requireUpToDate = upToDate === "true";
+  const releases = process.env.MERGE_RELEASE_PRS || "false";
+  if (releases !== "true" && releases !== "false") throw new Error(`MERGE_RELEASE_PRS must be true or false, got ${releases}`);
+  const mergeReleases = releases === "true";
   // The sender added the label only on the first run of the `labeled` event for it: on `unlabeled` it
   // removed it, and a re-run is late. It speaks for the event's own pull request alone.
   const { PR, EVENT_ACTION, EVENT_LABEL, RUN_ATTEMPT, SENDER_LOGIN } = process.env;
@@ -181,9 +197,11 @@ async function main() {
     const labeler = asked ? await labelerOf(readToken, repo, pr.number, sender) : null;
     // Read last, so the base is as fresh as it can be when the merge follows.
     const base = asked && requireUpToDate ? await baseOf(readToken, repo, defaultBranch, sha) : undefined;
+    const release = pr.labels.some((label) => label.name.startsWith("autorelease"));
+    const headAt = asked && release && mergeReleases ? await headTimeOf(readToken, repo, sha) : undefined;
     const { action, reason } = decide({
       pr, sha, defaultBranch, workflowRuns, checkRuns, required, self,
-      labeler, allowedBots, requireUpToDate, base,
+      labeler, allowedBots, requireUpToDate, base, mergeReleases, headAt,
     });
     console.log(`#${pr.number} ${action}: ${reason}`);
     if (action === "red" || action === "refused") console.log(`::warning::#${pr.number} is not merged: ${reason}.`);

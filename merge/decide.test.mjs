@@ -57,6 +57,53 @@ test("skips a pull request that is not labelled, is a draft, closed or a release
   assert.match(decide(input({ pr: release })).reason, /by hand/);
 });
 
+// A release pull request as release-please leaves it, and the times of its head and of the label.
+const release = (labels = [{ name: "autorelease: pending" }, { name: LABEL }]) => pr({ labels });
+const HEAD_AT = "2026-12-02T07:41:32Z";
+const releaseInput = (over = {}) =>
+  input({ pr: release(), mergeReleases: true, headAt: HEAD_AT, labeler: { ...writer, at: "2026-12-02T07:44:14Z" }, ...over });
+
+test("with mergeReleases, merges a green release pull request a person labelled after its head", () => {
+  assert.equal(decide(releaseInput()).action, "merge");
+  // The run of the label's own event knows no time for it: the label is newer than the head it names.
+  assert.equal(decide(releaseInput({ labeler: writer, headAt: undefined })).action, "merge");
+});
+
+test("with mergeReleases, still never merges a release pull request that is not labelled", () => {
+  const { action, reason } = decide(releaseInput({ pr: release([{ name: "autorelease: pending" }]) }));
+  assert.equal(action, "skip");
+  assert.match(reason, /not labelled automerge/);
+});
+
+test("with mergeReleases, holds a release pull request to its checks like any other", () => {
+  assert.equal(decide(releaseInput({ workflowRuns: [...greenRuns, run(3, "iOS")] })).action, "wait");
+  assert.equal(decide(releaseInput({ checkRuns: [...greenChecks, check(4, "Engine", "failure")] })).action, "red");
+  assert.equal(decide(releaseInput({ required: ["Check", "Test", "iOS"] })).action, "wait");
+});
+
+test("refuses a release pull request rewritten after the label was added, or of unknown times", () => {
+  const stale = decide(releaseInput({ labeler: { ...writer, at: "2026-12-02T07:40:00Z" } }));
+  assert.equal(stale.action, "refused");
+  assert.match(stale.reason, /newer than its automerge label .*add it again/);
+  assert.equal(decide(releaseInput({ headAt: null })).action, "refused");
+  assert.equal(decide(releaseInput({ labeler: { ...writer, at: null } })).action, "refused");
+  assert.equal(decide(releaseInput({ labeler: { ...writer, at: "not a time" } })).action, "refused");
+});
+
+test("refuses a bot's label on a release pull request, even a bot the caller lists", () => {
+  const labeler = { login: "helper[bot]", type: "Bot", at: "2026-12-02T08:00:00Z" };
+  const { action, reason } = decide(releaseInput({ labeler, allowedBots: ["helper[bot]"] }));
+  assert.equal(action, "refused");
+  assert.match(reason, /only from a person, not helper\[bot\]/);
+  // The same bot's label still counts on a pull request that is not a release.
+  assert.equal(decide(input({ labeler, allowedBots: ["helper[bot]"] })).action, "merge");
+});
+
+test("refuses a release pull request labelled by a user without write access", () => {
+  const labeler = { login: "guest", type: "User", permission: "read", at: "2026-12-02T08:00:00Z" };
+  assert.equal(decide(releaseInput({ labeler })).action, "refused");
+});
+
 test("skips a pull request into another branch, or whose head moved past the event's commit", () => {
   assert.equal(decide(input({ pr: pr({ base: { ref: "next" } }) })).action, "skip");
   assert.equal(decide(input({ pr: pr({ head: { sha: "b".repeat(40) } }) })).action, "skip");

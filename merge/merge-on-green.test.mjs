@@ -67,6 +67,11 @@ async function serve(state) {
       if (req.method === "GET" && runs) return send(200, { workflow_runs: ran(runs[1]).runs });
       const checks = path.match(new RegExp(`^/repos/${REPO}/commits/([0-9a-f]{40})/check-runs$`));
       if (req.method === "GET" && checks) return send(200, { check_runs: ran(checks[1]).checks });
+      const commit = path.match(new RegExp(`^/repos/${REPO}/commits/([0-9a-f]{40})$`));
+      if (req.method === "GET" && commit) {
+        if (state.headTimeFails) return send(500, { message: "refused by the fake" });
+        return send(200, { sha: commit[1], commit: { committer: { date: state.headAt ?? "2026-12-02T07:41:32Z" } } });
+      }
       if (req.method === "PUT" && /\/pulls\/\d+\/merge$/.test(path)) return send(...(state.merge ?? [200, { sha: "m".repeat(40) }]));
       if (req.method === "DELETE") return send(204, null);
       return send(404, { message: "Not Found" });
@@ -427,4 +432,72 @@ test("a label event's run does not read the repository's latest runs", async () 
   const { merged, requests, out } = await attempt({}, event("owner"));
   assert.equal(merged, true, out);
   assert.ok(!requests.some((r) => r.path.includes("event=pull_request")));
+});
+
+/** A release pull request as release-please opens it, labelled. */
+const releasePull = (over = {}) =>
+  pull({
+    title: "chore(main): release ios 1.6.1",
+    labels: [{ name: "autorelease: pending" }, { name: "automerge" }],
+    head: { sha: SHA, ref: "release-please--branches--main--components--ios", repo: { full_name: REPO } },
+    ...over,
+  });
+const labeledAt = (login, at, type = "User", id = 1) => ({ ...labeled(login, type, id), created_at: at });
+
+test("leaves a labelled, green release pull request alone unless MERGE_RELEASE_PRS", async () => {
+  const state = { pulls: [releasePull()], events: [labeledAt("owner", "2026-12-02T07:44:14Z")] };
+  for (const env of [{}, { MERGE_RELEASE_PRS: "false" }]) {
+    const { code, out, merged, requests } = await attempt(state, env);
+    assert.equal(code, 0, out);
+    assert.equal(merged, false);
+    assert.match(out, /#7 skip: #7 is a release pull request; merge it by hand/);
+    assert.ok(!requests.some((r) => new RegExp(`/commits/${SHA}$`).test(r.path)), "no read of the head's time");
+  }
+});
+
+test("with MERGE_RELEASE_PRS, squash-merges a release pull request labelled after its head, in a sweep or on the label", async () => {
+  const state = { pulls: [releasePull()], events: [labeledAt("owner", "2026-12-02T07:44:14Z")] };
+  const swept = await attempt(state, { MERGE_RELEASE_PRS: "true", SHA: "c".repeat(40) });
+  assert.equal(swept.merged, true, swept.out);
+  const merge = swept.requests.find((r) => r.method === "PUT");
+  assert.deepEqual(merge.body, { merge_method: "squash", sha: SHA, commit_title: "chore(main): release ios 1.6.1 (#7)" });
+  const labelEvent = await attempt({ ...state, events: [] }, { MERGE_RELEASE_PRS: "true", ...event("owner") });
+  assert.equal(labelEvent.merged, true, labelEvent.out);
+});
+
+test("with MERGE_RELEASE_PRS, never merges an unlabelled release pull request, however green", async () => {
+  const pulls = [releasePull({ labels: [{ name: "autorelease: pending" }] })];
+  const { code, out, merged } = await attempt({ pulls }, { MERGE_RELEASE_PRS: "true", PR: "7" });
+  assert.equal(code, 0, out);
+  assert.equal(merged, false);
+  assert.match(out, /not labelled automerge/);
+});
+
+test("with MERGE_RELEASE_PRS, refuses a release rewritten after its label, and a bot's label", async () => {
+  const env = { MERGE_RELEASE_PRS: "true" };
+  const stale = await attempt({ pulls: [releasePull()], events: [labeledAt("owner", "2026-12-02T07:00:00Z")] }, env);
+  assert.equal(stale.code, 0, stale.out);
+  assert.equal(stale.merged, false);
+  assert.match(stale.out, /::warning::#7 is not merged: #7 is a release pull request whose head \(made 2026-12-02T07:41:32Z\)/);
+  const noTime = await attempt({ pulls: [releasePull()], events: [labeled("owner")] }, env);
+  assert.equal(noTime.merged, false, noTime.out);
+  const bot = await attempt(
+    { pulls: [releasePull()], events: [labeledAt("helper[bot]", "2026-12-02T08:00:00Z", "Bot")] },
+    { ...env, ALLOWED_BOTS: '["helper[bot]"]' },
+  );
+  assert.equal(bot.merged, false, bot.out);
+  assert.match(bot.out, /only from a person/);
+  assert.equal((await attempt({ pulls: [releasePull()] }, { ...env, ...event("helper[bot]", "Bot") })).merged, false);
+});
+
+test("merges nothing, and fails the run, when the release head's time cannot be read", async () => {
+  const state = { pulls: [releasePull()], events: [labeledAt("owner", "2026-12-02T07:44:14Z")], headTimeFails: true };
+  const { code, merged, out } = await attempt(state, { MERGE_RELEASE_PRS: "true" });
+  assert.equal(code, 1, out);
+  assert.equal(merged, false);
+  assert.match(out, new RegExp(`::error::#7 .*/commits/${SHA}: HTTP 500`));
+});
+
+test("refuses a MERGE_RELEASE_PRS that is not true or false", async () => {
+  assert.equal((await run("http://127.0.0.1:9", { MERGE_RELEASE_PRS: "yes" })).code, 1);
 });
