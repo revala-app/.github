@@ -48,7 +48,7 @@ runs:
       with:
         package_json_file: ${{ (inputs.working-directory || '.') == '.' && 'package.json' || format('{0}/package.json', inputs.working-directory) }}
 
-    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version-file: ${{ steps.paths.outputs.node-version-file }}
         # A self-hosted pod's name holds `-runner-`. It has a local pnpm store, and fetching this
