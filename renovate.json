@@ -1,13 +1,14 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "The repository's one updater, as in revala-core (decision 0283 there) and revala-ops. Callers pin this repository by commit SHA and move to a new SHA in the change that relies on it. Every pull request is merged by hand on green.",
+  "description": "The repository's one updater, as in revala-core (decisions 0283 and 0292 there) and revala-ops. Callers pin this repository by commit SHA and move to a new SHA in the change that relies on it. Every update merges itself once every check is green: Renovate merges it (this repository runs no merge-on-green of its own), never GitHub's auto-merge, which would merge before CI.",
   "extends": ["config:recommended", ":semanticCommitTypeAll(chore)", "helpers:pinGitHubActionDigests"],
   "timezone": "Australia/Sydney",
   "schedule": ["before 9am on monday"],
   "ignorePaths": ["**/node_modules/**", "vendor/**", ".vendor/**"],
   "minimumReleaseAge": "1 day",
   "prHourlyLimit": 0,
-  "automerge": false,
+  "automerge": true,
+  "platformAutomerge": false,
   "dependencyDashboard": {
     "enabled": true
   },
@@ -16,11 +17,6 @@
       "description": "Every action pin, here and in actions/setup, in one pull request, pinned by SHA with its version beside it.",
       "matchManagers": ["github-actions"],
       "groupName": "actions"
-    },
-    {
-      "description": "The Node major in .node-version moves by hand: actions/setup checks every caller's against it.",
-      "matchManagers": ["nodenv"],
-      "dependencyDashboardApproval": true
     }
   ]
 }

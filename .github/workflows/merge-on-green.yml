@@ -15,8 +15,10 @@
 # merge/ runs, at `tooling-ref`.
 #
 # Reads use the caller's GITHUB_TOKEN; the merge uses the release bot's token, cut down to writing
-# the caller's contents and pull requests, so the merge commit on main starts the caller's push
-# workflows (a GITHUB_TOKEN push would not).
+# the caller's contents, pull requests and workflows, so the merge commit on main starts the caller's
+# push workflows (a GITHUB_TOKEN push would not). GitHub refuses to merge a pull request that changes
+# `.github/workflows/` without the workflows permission, so a dependency update that moves an action
+# pin needs it as much as any other.
 
 name: Merge on green (reusable)
 
@@ -144,6 +146,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-pull-requests: write
+          permission-workflows: write
       - name: Merge what is green
         env:
           REPO: ${{ github.repository }}
