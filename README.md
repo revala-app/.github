@@ -113,7 +113,7 @@ jobs:
 ```
 
 - **One owner for the versions.** The actionlint version and the `raven-actions/actionlint` commit
-  are written in the reusable workflow only. Dependabot moves the action here; a caller moves its
+  are written in the reusable workflow only. Renovate moves the action here; a caller moves its
   pin.
 - **`runs-on`** is a JSON array of runner labels and defaults to `["ubicloud-standard-2"]`, the
   private repositories' runner (the job holds a read-only token). This repository is public and
