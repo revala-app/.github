@@ -2,13 +2,15 @@
 
 # Revala
 
-Fuel prices for Australia, from the official source. Revala reads each state's fuel price
-reporting scheme and shows every servo's price at [revala.app](https://revala.app),
-and in iPhone and Android apps that are in testing.
+Your car manager in Australia. Revala keeps a car's fill-ups, running costs and papers in one place, and
+finds the cheapest fuel near you from each state's official fuel price reporting scheme, at
+[revala.app](https://revala.app) and in iPhone and Android apps that are in testing.
 
+- **Your car:** log fill-ups and services, see what the car costs each month, and keep its rego,
+  insurance, green slip and roadside papers, with reminders before they fall due.
+- **Fuel prices:** in cents per litre, each with the time the servo reported it. Nothing is
+  estimated: a servo that has not reported shows no price.
 - **Coverage:** New South Wales, Queensland, Victoria, Western Australia, South Australia, Tasmania, the Australian Capital Territory and the Northern Territory.
-- **Prices:** in cents per litre, each with the time the servo reported it. Nothing is estimated: a
-  servo that has not reported shows no price.
 - **On the website:** a page for every suburb and servo, and each state's price trend and cycle.
   [How the data is sourced](https://revala.app/about).
 
